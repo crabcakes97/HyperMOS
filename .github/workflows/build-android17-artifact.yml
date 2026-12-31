@@ -101,16 +101,18 @@ jobs:
           case "$rom" in out/ROM_HAOTIAN_OS4.0.4.0.XOBCNXM_CN*.zip) ;; *) echo "::error::Unexpected output file"; exit 1;; esac
           test -s "$rom"
           7zz t "$rom" >>build_action.log 2>&1
-          7zz l "$rom" > out/rom-entries.txt
-          grep -q 'super/super.img' out/rom-entries.txt
-          grep -q 'FLASH.sh' out/rom-entries.txt
-          grep -q 'FLASH.bat' out/rom-entries.txt
-          (cd out; sha256sum "$(basename "$rom")" > SHA256SUMS.txt)
+          proof="$RUNNER_TEMP/rom-proof"
+          mkdir -p "$proof"
+          7zz l "$rom" > "$proof/rom-entries.txt"
+          grep -q 'super/super.img' "$proof/rom-entries.txt"
+          grep -q 'FLASH.sh' "$proof/rom-entries.txt"
+          grep -q 'FLASH.bat' "$proof/rom-entries.txt"
+          (cd out; sha256sum "$(basename "$rom")") > "$proof/SHA256SUMS.txt"
           echo "rom=$rom" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$rom")" >> "$GITHUB_OUTPUT"
           echo "### Android 17 haotian ROM archive" >> "$GITHUB_STEP_SUMMARY"
           echo "Size: $(stat -c%s "$rom") bytes" >> "$GITHUB_STEP_SUMMARY"
-          cat out/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+          cat "$proof/SHA256SUMS.txt" >> "$GITHUB_STEP_SUMMARY"
           echo "Host archive validation only; phone boot is untested." >> "$GITHUB_STEP_SUMMARY"
       - name: Upload whole ROM ZIP
         uses: actions/upload-artifact@v7
@@ -125,8 +127,8 @@ jobs:
         with:
           name: HyperMOS-OS4-Android17-verification-${{ github.run_id }}
           path: |
-            out/SHA256SUMS.txt
-            out/rom-entries.txt
+            ${{ runner.temp }}/rom-proof/SHA256SUMS.txt
+            ${{ runner.temp }}/rom-proof/rom-entries.txt
           if-no-files-found: error
           retention-days: 1
       - name: Recent build errors
@@ -134,3 +136,4 @@ jobs:
         shell: bash
         run: |
           test ! -f build_action.log || tail -n 100 build_action.log
+
