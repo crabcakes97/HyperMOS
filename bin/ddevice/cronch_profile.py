@@ -12,7 +12,7 @@ import sys
 
 UTILS = {"XMRemoteController", "SmartHome", "Stk", "Stk1", "FidoAuthen", "FidoAuthen2",
          "MiuiPasswords", "MiuiPassword", "MIUIMiDrive", "MIUIEmail", "MIUIVirtualSim",
-         "DownloadProviderUi", "BasicDreams", "Healthkit", "MIUIHealthGlobal"}
+         "DownloadProviderUi", "BasicDreams", "Healthkit", "MIUIHealthGlobal", "MiMover", "MiMoverGlobal", "MIUIHuanji", "MiuiTransfer", "MIUITransfer"}
 CONFLICTS = {"com.google.android.gms", "com.android.vending", "com.google.android.gsf",
              "com.google.android.gsf.login", "com.google.android.backuptransport",
              "com.google.android.feedback", "com.google.android.onetimeinitializer",
@@ -43,6 +43,10 @@ def utilities(images):
 def package(apk):
     p = subprocess.run(["aapt","dump","badging",str(apk)], capture_output=True,text=True)
     m = re.search(r"^package: name='([^']+)'",p.stdout,re.M)
+    if not m:
+        # Some system helpers fail badging (resources/launch metadata), despite a readable manifest.
+        p = subprocess.run(["aapt","dump","xmltree",str(apk),"AndroidManifest.xml"],capture_output=True,text=True)
+        m = re.search(r'^\s*A: package(?:\([^)]*\))?="([A-Za-z0-9_.]+)"',p.stdout,re.M)
     if not m: raise RuntimeError(f"Cannot identify APK package: {apk.name}")
     return m.group(1)
 
@@ -84,9 +88,9 @@ def main():
     args=parser.parse_args()
     root=args.root.resolve(); images=root/"build/baserom/images"; reports=root/"build/reports/cronch-profile"
     profile=os.environ.get("CRONCH_GOOGLE_SERVICES","gapps")
-    if profile not in ("gapps","none"): raise RuntimeError("Unknown Google services profile")
+    if profile not in ("gapps","stock","none"): raise RuntimeError("Unknown Google services profile")
     if not images.is_dir(): raise RuntimeError("Missing extracted images")
-    if profile=="none":
+    if profile in ("stock","none"):
         for rel, expected in {"androidver.txt":"17","device_f.txt":"haotian","rom_source.txt":"china","base_rom_code.txt":"OS4.0.4.0.XOBCNXM"}.items():
             if (root/"bin/ddevice"/rel).read_text().strip()!=expected: raise RuntimeError(f"Vanilla QA restricted to exact haotian A17 base: {rel}")
     reports.mkdir(parents=True,exist_ok=True)
@@ -94,12 +98,23 @@ def main():
         baseline=utilities(images)
         if (root/"bin/ddevice/device_f.txt").read_text().strip()=="haotian" and not any("XMRemoteController/" in x for x in baseline): raise RuntimeError("Stock Mi Remote missing; refusing to promise retention")
         removed=google_containers(images,remove=True) if profile=="none" else {}
-        (reports/"baseline.json").write_text(json.dumps({"profile":profile,"utility_sha256":baseline,"removed_conflicts":removed},indent=2)+"\n")
+        metadata={}
+        if profile=="stock":
+            p=images/"product/etc/permissions/cn.google.services.xml"
+            if not p.is_file(): raise RuntimeError("Stock China Google opt-in XML absent; toggle compatibility unverified")
+            metadata[str(p.relative_to(images))]=sha(p)
+        (reports/"baseline.json").write_text(json.dumps({"profile":profile,"utility_sha256":baseline,"removed_conflicts":removed,"stock_google_metadata":metadata},indent=2)+"\n")
     else:
         baseline=json.loads((reports/"baseline.json").read_text())
         if baseline["profile"]!=profile: raise RuntimeError("Profile changed during build")
         now=utilities(images)
         if any(now.get(k)!=v for k,v in baseline["utility_sha256"].items()): raise RuntimeError("Stock utility was modified or lost")
+        if profile=="stock":
+            # No fake property: retain actual stock GMS metadata (including regional opt-in XML).
+            for name,digest in baseline.get("stock_google_metadata",{}).items():
+                p=images/name
+                if not p.is_file() or sha(p)!=digest: raise RuntimeError("Stock Google opt-in metadata was modified: "+name)
+            if not (images/"product/app/MiType/MiType.apk").is_file(): raise RuntimeError("Stock input method missing")
         if profile=="none":
             conflicts=google_containers(images)
             if conflicts: raise RuntimeError("Google system packages still present: "+str(conflicts))

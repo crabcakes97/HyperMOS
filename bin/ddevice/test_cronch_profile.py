@@ -30,6 +30,15 @@ class ProfileTest(unittest.TestCase):
         with patch.object(cp,"package",side_effect=lambda p:p.read_text()):
             with self.assertRaises(RuntimeError): cp.google_containers(self.images,remove=True)
             self.assertTrue(mixed.exists() and (self.root/"GmsCore").exists())
+    def test_badging_fallback(self):
+        p=self.apk("SystemHelper","SystemHelper.apk","example")
+        from subprocess import CompletedProcess
+        a=CompletedProcess([],1,stdout="",stderr="badging failed")
+        b=CompletedProcess([],0,stdout='E: manifest (line=1)\n  A: package="com.example.helper" (Raw: "com.example.helper")',stderr="")
+        with patch.object(cp.subprocess,"run",side_effect=[a,b]):
+            self.assertEqual(cp.package(p),"com.example.helper")
+        with patch.object(cp.subprocess,"run",side_effect=[a,a]):
+            with self.assertRaises(RuntimeError): cp.package(p)
     def test_utility_hashes(self):
         p=self.apk("XMRemoteController","MiRemote.apk","remote")
         self.apk("Stk","Stk.apk","stk")
