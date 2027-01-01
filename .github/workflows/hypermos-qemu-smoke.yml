@@ -19,12 +19,14 @@ jobs:
           run-id: 53057843479
           github-token: ${{ github.token }}
           path: input
+          skip-decompress: true
       - name: Verify and unpack boot stack only
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p proof
-          rom=$(find input -type f -name 'ROM_HAOTIAN_OS4.0.4.0.XOBCNXM_CN010127.zip' -print -quit)
+          rom=$(find input -type f -size 9172624441c -print -quit)
+          find input -maxdepth 2 -type f -printf '%P %s\n' | head -30 || true
           test -n "$rom"
           echo "dce7099343a613e39ba51c934fcfce58752a0abe6b3cf6df82f981e34cd2f055  $rom" | sha256sum -c | tee proof/rom-hash.txt
           python3 - "$rom" <<'PY'
@@ -90,4 +92,5 @@ jobs:
           path: proof/
           if-no-files-found: warn
           retention-days: 7
+
 
