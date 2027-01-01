@@ -1,0 +1,93 @@
+name: HyperMOS actual ROM QEMU smoke
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/hypermos-qemu-smoke.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Download exact existing ROM
+        uses: actions/download-artifact@v8
+        with:
+          name: ROM_HAOTIAN_OS4.0.4.0.XOBCNXM_CN010127.zip
+          run-id: 53057843479
+          github-token: ${{ github.token }}
+          path: input
+      - name: Verify and unpack boot stack only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          rom=$(find input -type f -name 'ROM_HAOTIAN_OS4.0.4.0.XOBCNXM_CN010127.zip' -print -quit)
+          test -n "$rom"
+          echo "dce7099343a613e39ba51c934fcfce58752a0abe6b3cf6df82f981e34cd2f055  $rom" | sha256sum -c | tee proof/rom-hash.txt
+          python3 - "$rom" <<'PY'
+          import hashlib, pathlib, struct, sys, zipfile
+          p=pathlib.Path('proof')
+          def u32(data, off): return struct.unpack_from('<I',data,off)[0]
+          def align(n, p): return (n+p-1)//p*p
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              boot, init, vendor = [z.read('images/'+n+'.img') for n in ('boot','init_boot','vendor_boot')]
+              for n,b in [('boot',boot),('init_boot',init),('vendor_boot',vendor)]:
+                  print(n, len(b), hashlib.sha256(b).hexdigest())
+              assert boot[:8]==init[:8]==b'ANDROID!'
+              assert vendor[:8]==b'VNDRBOOT'
+              assert u32(boot,40) in (3,4) and u32(init,40) in (3,4)
+              assert u32(vendor,8) in (3,4)
+              ks=u32(boot,8)
+              assert 0<ks<len(boot)-4096
+              kernel=boot[4096:4096+ks]
+              init_ks=u32(init,8)
+              init_sz=u32(init,12)
+              offset=4096+align(init_ks,4096)
+              generic=init[offset:offset+init_sz]
+              page=u32(vendor,12)
+              header=u32(vendor,2096)
+              vendor_sz=u32(vendor,24)
+              voff=align(header,page)
+              vr=vendor[voff:voff+vendor_sz]
+              assert page in (4096,8192,16384) and init_sz>0 and len(vr)==vendor_sz and len(generic)==init_sz
+              pathlib.Path('kernel.raw').write_bytes(kernel)
+              pathlib.Path('ramdisk.cpio').write_bytes(vr+generic)
+              p.joinpath('boot-stack.txt').write_text(f'Boot kernel bytes: {ks}\nKernel sha256: {hashlib.sha256(kernel).hexdigest()}\nVendor ramdisk bytes: {vendor_sz}\nGeneric ramdisk bytes: {init_sz}\nActual ROM SHA verified. Generic QEMU virt only; no device bootloader or dynamic partitions mounted.\n')
+          PY
+          file kernel.raw ramdisk.cpio | tee -a proof/boot-stack.txt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-arm lz4
+          python3 - <<'PY'
+          from pathlib import Path
+          import gzip,subprocess
+          b=Path('kernel.raw').read_bytes()
+          if b[:2]==b'\x1f\x8b':
+              b=gzip.decompress(b)
+          elif b[:4] in (b'\x04\x22\x4d\x18',b'\x02\x21\x4c\x18'):
+              b=subprocess.check_output(['lz4','-dc','kernel.raw'])
+          assert b[56:60]==b'ARM\x64','Unrecognized ARM64 Linux Image'
+          Path('Image').write_bytes(b)
+          PY
+      - name: Attempt exact kernel and Android ramdisks on generic virt
+        shell: bash
+        run: |
+          set -u
+          qemu-system-aarch64 --version | tee proof/qemu-version.txt
+          qemu-system-aarch64 -machine help > proof/machines.txt
+          timeout 180 qemu-system-aarch64 -machine virt,gic-version=3 -cpu max -accel tcg,thread=multi -smp 4 -m 4096 -nographic -monitor none -nic none -no-reboot -kernel Image -initrd ramdisk.cpio -append 'console=ttyAMA0 earlycon=pl011,0x09000000 loglevel=7' >proof/boot.log 2>&1
+          rc=$?
+          echo "$rc" > proof/qemu-exit.txt
+          tail -80 proof/boot.log
+          echo 'This is a generic-machine smoke attempt, NOT a successful full HyperMOS ROM boot.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain diagnostic evidence only
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperMOS-qemu-smoke-proof
+          path: proof/
+          if-no-files-found: warn
+          retention-days: 7
+
