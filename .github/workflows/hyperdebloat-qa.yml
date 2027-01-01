@@ -1,0 +1,28 @@
+name: HyperDebloat source QA
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Exact haotian source profile"
+        required: true
+        type: choice
+        default: android16
+        options: [android16, android17]
+permissions:
+  contents: read
+jobs:
+  source:
+    if: github.repository == 'crabcakes97/HyperMOS' && github.ref == 'refs/heads/HyperDebloat'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify both isolated profiles and debloat tests
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          python3 test_hyperdebloat.py
+          bash -n hyperdebloat_unpack.sh
+          python3 -c 'import json,sys; p=json.load(open("hyperdebloat_profiles.json"))[sys.argv[1]]; print(p["device"],p["rom"],p["android"],p["sdk"])' "$PROFILE"
