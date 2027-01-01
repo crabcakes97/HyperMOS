@@ -1,0 +1,35 @@
+name: HyperDebloat microG source QA
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Device/version profile
+        type: choice
+        required: true
+        default: android16
+        options: [android16, android17]
+      microg:
+        description: microG service profile
+        type: choice
+        required: true
+        default: 'off'
+        options: ['off', optional]
+permissions:
+  contents: read
+jobs:
+  host:
+    if: github.repository == 'crabcakes97/HyperMOS' && github.ref == 'refs/heads/HyperDebloat-microG'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check exact package removal and protected platform packages
+        env:
+          PROFILE: ${{ inputs.profile }}
+          MICROG: ${{ inputs.microg }}
+        run: |
+          set -euo pipefail
+          python3 test_hyperdebloat.py
+          python3 test_microg_variant.py
+          python3 -c 'import os,json; p=json.load(open("hyperdebloat_profiles.json"))[os.environ["PROFILE"]]; print(p["rom"],p["sdk"],os.environ["MICROG"])'
