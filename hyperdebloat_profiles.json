@@ -1,0 +1,24 @@
+{
+  "android16": {
+    "device": "haotian",
+    "rom": "OS3.0.309.0.WOBCNXM",
+    "android": 16,
+    "sdk": 36,
+    "ota": "https://cdnorg.d.miui.com/OS3.0.309.0.WOBCNXM/haotian-ota_full-OS3.0.309.0.WOBCNXM-user-16.0-f9387d12d7.zip",
+    "md5": "f9387d12d70919d0fd8b1d25ac8dbb7c",
+    "source": "https://xmfirmwareupdater.com/hyperos/haotian/stable/OS3.0.309.0.WOBCNXM/",
+    "google_candidate": "https://sourceforge.net/projects/litegapps/files/litegapps/arm64/36/pixel/2026-09-30/",
+    "google_sha256": "ef80b95e9f3e1d4d728e3f722757baad63ce9f4b4485c0e410b4f68cc9167989"
+  },
+  "android17": {
+    "device": "haotian",
+    "rom": "OS4.0.4.0.XOBCNXM",
+    "android": 17,
+    "sdk": 37,
+    "ota": "https://cdnorg.d.miui.com/OS4.0.4.0.XOBCNXM/haotian-ota_full-OS4.0.4.0.XOBCNXM-user-17.0-42c1452dc3.zip",
+    "md5": "42c1452dc38f2c0d2eebd6abdfd4f1c2",
+    "source": "https://xmfirmwareupdater.com/hyperos/haotian/stable/OS4.0.4.0.XOBCNXM/",
+    "google_candidate": "https://sourceforge.net/projects/litegapps/files/litegapps/arm64/37/pixel/2026-10-01/",
+    "google_sha256": "c6a0ac9cae442a13381e5ec034afd507ecbfafd6b36d729b875fa39e1ef24dbe"
+  }
+}
