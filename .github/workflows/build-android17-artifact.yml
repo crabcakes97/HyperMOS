@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       google_services:
-        description: "Google services at build time (none is experimental, not microG validated)"
+        description: "Google services at build time (stock preserves CN opt-in; none is experimental, not microG validated)"
         type: choice
         required: true
-        default: gapps
-        options: [gapps, none]
+        default: stock
+        options: [stock, gapps, none]
 
 permissions:
   contents: read
