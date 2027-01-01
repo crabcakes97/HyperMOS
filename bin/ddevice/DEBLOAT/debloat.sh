@@ -2,10 +2,10 @@ WORK_DIR=$(pwd)
 source $WORK_DIR/functions.sh
 
 # Google-free QA keeps stock keyboard provisioning and is limited to A17 CN.
-case "${CRONCH_GOOGLE_SERVICES:-gapps}" in gapps|none) ;; *) error "Invalid CRONCH_GOOGLE_SERVICES"; exit 1;; esac
+case "${CRONCH_GOOGLE_SERVICES:-gapps}" in gapps|stock|none) ;; *) error "Invalid CRONCH_GOOGLE_SERVICES"; exit 1;; esac
 debloat_apps=()
 while IFS= read -r line || [[ -n "$line" ]]; do
-    if [[ "${CRONCH_GOOGLE_SERVICES:-gapps}" == none ]]; then
+    if [[ "${CRONCH_GOOGLE_SERVICES:-gapps}" != gapps ]]; then
         case "$line" in SogouIME|SogouInput|BaiduIME|iFlytekIME|com.iflytek.inputmethod.miui|MIUISecurityInputMethod) continue ;; esac
     fi
     [[ -n "$line" && "$line" != \#* ]] && debloat_apps+=("$line")
@@ -20,7 +20,9 @@ if [[ -s "$WORK_DIR/bin/ddevice/rom_source.txt" ]] &&
 else
     rm -rf "$WORK_DIR/build/baserom/images/product/etc/auto-install"*
     rm -rf "$WORK_DIR/build/baserom/images/product/app/Updater"
-    rm -rf "$WORK_DIR/build/baserom/images/product/etc/permissions/cn.google.services.xml"
+    if [[ "${CRONCH_GOOGLE_SERVICES:-gapps}" != stock ]]; then
+        rm -rf "$WORK_DIR/build/baserom/images/product/etc/permissions/cn.google.services.xml"
+    fi
 fi
 
 # All OS versions/regions: delete only the stock Super XiaoAi IME container.
@@ -31,7 +33,7 @@ if [[ -L "$mi_type" ]]; then
     error "DEBLOAT: refusing symlinked MiType directory"
     exit 1
 fi
-if [[ -d "$mi_type" && "${CRONCH_GOOGLE_SERVICES:-gapps}" != none ]]; then
+if [[ -d "$mi_type" && "${CRONCH_GOOGLE_SERVICES:-gapps}" == gapps ]]; then
     [[ -s "$mi_type/MiType.apk" ]] || {
         error "DEBLOAT: unexpected MiType directory without stock MiType.apk"
         exit 1
@@ -65,6 +67,9 @@ for debloat_app in "${debloat_apps[@]}"; do
 
     for app_dir in "${all_app_dirs[@]}"; do
         # Check if the directory exists before removing
+        if [[ "${CRONCH_GOOGLE_SERVICES:-gapps}" == stock ]]; then
+            case "$(basename "$app_dir")" in GooglePlayServicesUpdater|ConfigUpdater|GmsCore|PrebuiltGmsCore*|GoogleServicesFramework|GoogleLoginService|GoogleOneTimeInitializer|GooglePartnerSetup|Phonesky) continue ;; esac
+        fi
         if [[ -d "$app_dir" ]]; then
             info "Removing directory: $app_dir"
             rm -rf "$app_dir"
