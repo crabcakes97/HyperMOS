@@ -8,7 +8,7 @@ noexecute=( "insfile" )
 
 while read -r script; do
     base="$(basename "$script" .sh)"
-    if [[ "${CRONCH_GOOGLE_SERVICES:-gapps}" == none && "$script" == "$TARGET_DIR/LiteGapps/"* ]]; then
+    if [[ "${CRONCH_GOOGLE_SERVICES:-gapps}" != gapps && "$script" == "$TARGET_DIR/LiteGapps/"* ]]; then
         mods "CRONCH: skip Google system preload"
         continue
     fi
