@@ -257,6 +257,7 @@ if [[ "${HYPERMOS_FASTBOOTD_ONLY:-0}" != "1" ]]; then
     python3 $work_dir/notify.py build "$repo_name" "$baserom" "$prefix_id" "$builder_id"
 fi
 
+python3 "$work_dir/bin/ddevice/cronch_profile.py" prepare --root "$work_dir" || exit 1
 bash $work_dir/bin/ddevice/DEBLOAT/debloat.sh || exit 1
 info "Done"
 
@@ -279,5 +280,6 @@ if [[ "$rom_source" == "xiaomi_eu" && "$android_version" == "16" ]]; then
 fi
 
 find "$work_dir/build/baserom/images/" -exec touch -t 200901010000.00 {} + 2> /dev/null || true
+python3 "$work_dir/bin/ddevice/cronch_profile.py" verify --root "$work_dir" || exit 1
 ok "ROM modification stage completed"
 
