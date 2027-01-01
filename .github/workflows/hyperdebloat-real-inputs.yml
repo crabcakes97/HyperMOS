@@ -1,0 +1,112 @@
+name: HyperDebloat A16 and A17 real ROM inputs
+on:
+  push:
+    branches: [HyperDebloat]
+    paths: ['.github/workflows/hyperdebloat-real-inputs.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hyperdebloat-real-inputs
+  cancel-in-progress: false
+jobs:
+  inventory:
+    if: github.repository == 'crabcakes97/HyperMOS' && github.ref == 'refs/heads/HyperDebloat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        profile: [android16, android17]
+    env:
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - name: Check runner capacity
+        id: space
+        run: |
+          free=$(df -BG / | awk 'NR==2 {gsub("G","",$4); print $4}')
+          echo "free=$free"
+          if [ "$free" -lt 60 ]; then
+            echo "cleanup=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cleanup=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Expand disposable runner space
+        if: steps.space.outputs.cleanup == 'true'
+        uses: easimon/maximize-build-space@master
+        with:
+          swap-size-mb: 1024
+          root-reserve-mb: 512
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Install extraction dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq aria2 jq lz4 python-is-python3 wget curl python3 xz-utils zlib1g-dev gcc g++ libc6 libstdc++6 python3-pip aapt apksigner busybox zip erofs-utils unzip p7zip-full 7zip 7zip-standalone zipalign zstd bc android-sdk-libsparse-utils xmlstarlet binutils
+          chmod +x bin/Linux/x86_64/*
+          python3 test_hyperdebloat.py
+          bash -n hyperdebloat_unpack.sh
+      - name: Extract exact verified stock firmware and inventory
+        run: |
+          set -euo pipefail
+          # The checked-in helper cuts off build.sh before any HyperMOS patching.
+          # Mark runner-only input as disposable to free space after payload extraction.
+          sudo -E env downloaded_china_rom=1 bash hyperdebloat_unpack.sh "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/stock-inventory.log"
+          sudo chmod -R a+rX build/reports/hyperdebloat
+          test -s build/reports/hyperdebloat/inventory.json
+          cp build/reports/hyperdebloat/inventory.json "$RUNNER_TEMP/inventory.json"
+      - name: Audit matched Google candidate without running its installer
+        run: |
+          set -euo pipefail
+          readarray -t meta < <(python3 - <<'PY2'
+          import os,json
+          p=json.load(open('hyperdebloat_profiles.json'))[os.environ['PROFILE']]
+          names={'android16':'LiteGapps-pixel-arm64-16.0-20260930-official.zip','android17':'LiteGapps-pixel-arm64-17.0-20261001-official.zip'}
+          print(p['google_candidate']+names[os.environ['PROFILE']]+'/download')
+          print(p['google_sha256'])
+          PY2
+          )
+          bundle="$RUNNER_TEMP/google-candidate.zip"
+          curl --fail --location --retry 4 --retry-delay 3 --max-time 1800 --output "$bundle" "${meta[0]}"
+          printf '%s  %s\n' "${meta[1]}" "$bundle" | sha256sum -c
+          python3 - "$bundle" "$RUNNER_TEMP/google-archive-list.txt" <<'PY2'
+          import zipfile, sys
+          from pathlib import Path
+          with zipfile.ZipFile(sys.argv[1]) as f:
+              Path(sys.argv[2]).write_text('\n'.join(str(x.file_size)+' '+x.filename for x in f.infolist())+'\n')
+          PY2
+          rm -f "$bundle"
+      - name: Summarize stock package inventory
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/inventory.json" ]; then
+            python3 - <<'PY2' >> "$GITHUB_STEP_SUMMARY"
+          import json,os
+          from pathlib import Path
+          d=json.loads((Path(os.environ['RUNNER_TEMP'])/'inventory.json').read_text())
+          rows=d['packages']
+          print('### '+d['profile']+' actual stock inventory')
+          print('Removable ordinary app containers:',sum(r['decision']=='remove' for r in rows))
+          print('Retained containers:',sum(r['decision']=='keep' for r in rows))
+          print('Unresolved package containers:',sum(r['package'] is None for r in rows))
+          print('This stage validates inputs only; no flashable ROM or verified-boot changes.')
+          PY2
+          fi
+      - name: Preserve build evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperDebloat-${{ matrix.profile }}-real-inputs-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/inventory.json
+            ${{ runner.temp }}/stock-inventory.log
+            ${{ runner.temp }}/google-archive-list.txt
+          if-no-files-found: warn
+          retention-days: 7
