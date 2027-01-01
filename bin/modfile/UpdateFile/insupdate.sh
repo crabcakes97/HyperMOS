@@ -20,6 +20,12 @@ if (( ${#scripts[@]} == 0 )); then
 fi
 
 for script in "${scripts[@]}"; do
+    if [[ "${CRONCH_GOOGLE_SERVICES:-gapps}" == none ]]; then
+        case "$script" in
+          "$TARGET_DIR/GoogleKeybroad/update.sh"|"$TARGET_DIR/Settings_GoogleShowUpCN/update.sh"|"$TARGET_DIR/System_CircleToSearch/update.sh")
+            mods "CRONCH: skip Google-dependent customization: $script"; continue ;;
+        esac
+    fi
     if ! bash "$script"; then
         error "UpdateFile mod failed: $script"
         exit 1
