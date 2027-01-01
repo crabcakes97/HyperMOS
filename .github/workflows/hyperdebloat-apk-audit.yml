@@ -1,0 +1,247 @@
+name: HyperDebloat A16 and A17 APK dependency audit
+on:
+  push:
+    branches: [HyperDebloat]
+    paths: ['.github/workflows/hyperdebloat-apk-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: hyperdebloat-apk-audit
+  cancel-in-progress: false
+jobs:
+  inventory:
+    if: github.repository == 'crabcakes97/HyperMOS' && github.ref == 'refs/heads/HyperDebloat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        profile: [android16, android17]
+    env:
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - name: Check runner capacity
+        id: space
+        run: |
+          free=$(df -BG / | awk 'NR==2 {gsub("G","",$4); print $4}')
+          echo "free=$free"
+          if [ "$free" -lt 60 ]; then
+            echo "cleanup=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "cleanup=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Expand disposable runner space
+        if: steps.space.outputs.cleanup == 'true'
+        uses: easimon/maximize-build-space@master
+        with:
+          swap-size-mb: 1024
+          root-reserve-mb: 512
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Install extraction dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq aria2 jq lz4 python-is-python3 wget curl python3 xz-utils zlib1g-dev gcc g++ libc6 libstdc++6 python3-pip aapt apksigner busybox zip erofs-utils unzip p7zip-full 7zip 7zip-standalone zipalign zstd bc android-sdk-libsparse-utils xmlstarlet binutils
+          chmod +x bin/Linux/x86_64/*
+          python3 test_hyperdebloat.py
+          bash -n hyperdebloat_unpack.sh
+      - name: Extract exact verified stock firmware and inventory
+        run: |
+          set -euo pipefail
+          # The checked-in helper cuts off build.sh before any HyperMOS patching.
+          # Mark runner-only input as disposable to free space after payload extraction.
+          sudo -E env downloaded_china_rom=1 bash hyperdebloat_unpack.sh "$PROFILE" 2>&1 | tee "$RUNNER_TEMP/stock-inventory.log"
+          sudo chmod -R a+rX build/reports/hyperdebloat
+          test -s build/reports/hyperdebloat/inventory.json
+          cp build/reports/hyperdebloat/inventory.json "$RUNNER_TEMP/inventory.json"
+      - name: Audit matched Google candidate without running its installer
+        run: |
+          set -euo pipefail
+          readarray -t meta < <(python3 - <<'PY2'
+          import os,json
+          p=json.load(open('hyperdebloat_profiles.json'))[os.environ['PROFILE']]
+          names={'android16':'LiteGapps-pixel-arm64-16.0-20260930-official.zip','android17':'LiteGapps-pixel-arm64-17.0-20261001-official.zip'}
+          print(p['google_candidate']+names[os.environ['PROFILE']]+'/download')
+          print(p['google_sha256'])
+          PY2
+          )
+          bundle="$RUNNER_TEMP/google-candidate.zip"
+          curl --fail --location --retry 4 --retry-delay 3 --max-time 1800 --output "$bundle" "${meta[0]}"
+          printf '%s  %s\n' "${meta[1]}" "$bundle" | sha256sum -c
+          python3 - "$bundle" "$RUNNER_TEMP/google-archive-list.txt" <<'PY2'
+          import zipfile, sys
+          from pathlib import Path
+          with zipfile.ZipFile(sys.argv[1]) as f:
+              Path(sys.argv[2]).write_text('\n'.join(str(x.file_size)+' '+x.filename for x in f.infolist())+'\n')
+          PY2
+          cat > "$RUNNER_TEMP/apk_audit.py" <<'PY3'
+          import hashlib, io, json, os, re, shutil, struct, subprocess, sys, tarfile, tempfile, zipfile
+          from pathlib import Path
+          from xml.etree import ElementTree
+          PACKAGE = re.compile(r'^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$|^android$')
+          MAX_MEMBER = 512 * 1024**2
+          MAX_TOTAL = 6 * 1024**3
+
+          def manifest(apk):
+              with zipfile.ZipFile(apk) as z:
+                  item = z.getinfo('AndroidManifest.xml')
+                  if item.file_size > 4*1024**2:
+                      raise ValueError('oversized manifest')
+                  raw=z.read(item)
+              if raw.lstrip().startswith(b'<'):
+                  root=ElementTree.fromstring(raw)
+                  if root.tag != 'manifest': raise ValueError('not manifest')
+                  return root.attrib.get('package'), root.attrib.get('split')
+              def u16(p): return struct.unpack_from('<H',raw,p)[0]
+              def u32(p): return struct.unpack_from('<I',raw,p)[0]
+              if u16(0)!=3 or u32(4)!=len(raw): raise ValueError('invalid AXML header')
+              pos=u16(2); strings=None
+              while pos+8<=len(raw):
+                  kind, h, n=struct.unpack_from('<HHI',raw,pos)
+                  if h<8 or n<h or pos+n>len(raw): raise ValueError('invalid chunk')
+                  if kind==1:
+                      count, flags, start=u32(pos+8),u32(pos+16),u32(pos+20)
+                      if count>200000 or h+count*4>n or start>=n: raise ValueError('invalid pool')
+                      pool=[]; end=pos+n
+                      def length8(i):
+                          v=raw[i]; return (((v&127)<<8)|raw[i+1],i+2) if v&128 else (v,i+1)
+                      for k in range(count):
+                          i=pos+start+u32(pos+h+4*k)
+                          if i>=end: raise ValueError('bad string offset')
+                          if flags&256:
+                              _,i=length8(i); sz,i=length8(i); unit=1; codec='utf-8'
+                          else:
+                              sz=u16(i); i+=2
+                              if sz&32768: sz=((sz&32767)<<16)|u16(i); i+=2
+                              unit=2; codec='utf-16le'
+                          if i+sz*unit>end: raise ValueError('bad string length')
+                          pool.append(raw[i:i+sz*unit].decode(codec))
+                      strings=pool
+                  elif kind==0x102:
+                      if strings is None or h<16 or h+20>n: raise ValueError('missing pool or node')
+                      ext=pos+h
+                      def string(k): return None if k==0xffffffff else strings[k]
+                      if string(u32(ext+4))!='manifest': raise ValueError('not manifest')
+                      start, size, count=u16(ext+8),u16(ext+10),u16(ext+12)
+                      if size<20 or h+start+size*count>n: raise ValueError('invalid attrs')
+                      attrs={}
+                      for k in range(count):
+                          a=ext+start+k*size
+                          if u32(a)!=0xffffffff: continue
+                          name=string(u32(a+4))
+                          vi=u32(a+8)
+                          if vi!=0xffffffff: val=string(vi)
+                          elif raw[a+15]==3: val=string(u32(a+16))
+                          else: continue
+                          attrs[name]=val
+                      return attrs.get('package'), attrs.get('split')
+                  pos+=n
+              raise ValueError('manifest root missing')
+
+          def info(apk, label, sign=False):
+              d={'path':label}
+              try:
+                  pkg,split=manifest(apk)
+                  if not pkg or not PACKAGE.fullmatch(pkg): raise ValueError('bad package')
+                  with apk.open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+                  d.update(package=pkg,split=split,sha256=digest,bytes=apk.stat().st_size)
+                  if sign:
+                      r=subprocess.run(['apksigner','verify','--print-certs',str(apk)],capture_output=True,text=True,timeout=90)
+                      d['signature_verified']=r.returncode==0
+                      d['cert_sha256']=re.findall(r'certificate SHA-256 digest: ([a-fA-F0-9]{64})',r.stdout)
+              except (OSError,ValueError,IndexError,struct.error,zipfile.BadZipFile,KeyError,subprocess.TimeoutExpired) as e:
+                  d['error']=type(e).__name__
+              return d
+
+          def audit_bundle(bundle):
+              output=[]; consumed=0
+              def inspect(name, stream, size, depth):
+                  nonlocal consumed
+                  if depth>4 or size>MAX_MEMBER or size<0 or consumed+size>MAX_TOTAL: raise ValueError('archive budget exceeded: '+name)
+                  consumed+=size
+                  suffix=name.lower()
+                  if not suffix.endswith(('.apk','.zip','.tar.xz','.tar.gz','.tar.zst','.tar')): return
+                  with tempfile.TemporaryDirectory() as t:
+                      p=Path(t)/('payload.apk' if suffix.endswith('.apk') else 'payload.archive')
+                      with p.open('wb') as f: shutil.copyfileobj(stream,f,1024*1024)
+                      if p.stat().st_size!=size: raise ValueError('archive length mismatch')
+                      if suffix.endswith('.apk'):
+                          output.append(info(p,name,True))
+                      elif suffix.endswith('.zip'):
+                          with zipfile.ZipFile(p) as z:
+                              for item in z.infolist():
+                                  if not item.is_dir() and item.filename.lower().endswith(('.apk','.zip','.tar.xz','.tar.gz','.tar')):
+                                      with z.open(item) as f: inspect(name+'!'+item.filename,f,item.file_size,depth+1)
+                      else:
+                          with tarfile.open(p,'r:*') as tf:
+                              for item in tf:
+                                  if item.isfile() and item.name.lower().endswith(('.apk','.zip','.tar.xz','.tar.gz','.tar')):
+                                      with tf.extractfile(item) as f: inspect(name+'!'+item.name,f,item.size,depth+1)
+              with zipfile.ZipFile(bundle) as z:
+                  for item in z.infolist():
+                      if not item.is_dir() and item.filename.lower().endswith(('.apk','.zip','.tar.xz','.tar.gz','.tar')):
+                          with z.open(item) as f: inspect(item.filename,f,item.file_size,0)
+              return output
+
+          def main():
+              import hyperdebloat as hd
+              root=Path.cwd()
+              img=root/'build/baserom/images'
+              stock=[]
+              for part in hd.PARTS:
+                  p=img/part
+                  for apk in p.rglob('*.apk') if p.is_dir() else []:
+                      if apk.is_symlink() or not apk.is_file() or not apk.resolve().is_relative_to(img.resolve()): continue
+                      record=info(apk,str(apk.relative_to(img)),False)
+                      if record.get('package') in hd.CORE: record=info(apk,str(apk.relative_to(img)),True)
+                      stock.append(record)
+              google=audit_bundle(Path(sys.argv[1]))
+              stock_pkgs={r.get('package') for r in stock}
+              gs={r.get('package') for r in google if r.get('signature_verified') and not r.get('error')}
+              result={'profile':os.environ['PROFILE'],'stock':stock,'google':google,'stock_core_missing':sorted(hd.CORE-stock_pkgs),'suite_missing':sorted(hd.GOOGLE_APPS-stock_pkgs-gs),'candidate_unverified':sum(not r.get('signature_verified') for r in google)}
+              Path(sys.argv[2]).write_text(json.dumps(result,indent=2)+'\n')
+              print('Stock core missing:',result['stock_core_missing'])
+              print('Full suite missing:',result['suite_missing'])
+              print('Candidate APKs:',len(google),'unverified:',result['candidate_unverified'])
+              print('Dependency and signing review required; no flashable image generated.')
+          if __name__=='__main__': main()
+          PY3
+          sudo -E env PYTHONPATH="$PWD" PROFILE="$PROFILE" python3 "$RUNNER_TEMP/apk_audit.py" "$bundle" "$RUNNER_TEMP/apk-audit.json"
+          sudo chmod a+r "$RUNNER_TEMP/apk-audit.json"
+          rm -f "$bundle"
+      - name: Summarize stock package inventory
+        if: always()
+        run: |
+          if [ -s "$RUNNER_TEMP/inventory.json" ]; then
+            python3 - <<'PY2' >> "$GITHUB_STEP_SUMMARY"
+          import json,os
+          from pathlib import Path
+          d=json.loads((Path(os.environ['RUNNER_TEMP'])/'inventory.json').read_text())
+          rows=d['packages']
+          print('### '+d['profile']+' actual stock inventory')
+          print('Removable ordinary app containers:',sum(r['decision']=='remove' for r in rows))
+          print('Retained containers:',sum(r['decision']=='keep' for r in rows))
+          print('Unresolved package containers:',sum(r['package'] is None for r in rows))
+          print('This stage validates inputs only; no flashable ROM or verified-boot changes.')
+          PY2
+          fi
+      - name: Preserve build evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: HyperDebloat-${{ matrix.profile }}-apk-audit-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/inventory.json
+            ${{ runner.temp }}/stock-inventory.log
+            ${{ runner.temp }}/google-archive-list.txt
+            ${{ runner.temp }}/apk-audit.json
+          if-no-files-found: warn
+          retention-days: 7
