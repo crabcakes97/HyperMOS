@@ -1,0 +1,26 @@
+name: HyperDebloat Stock QA
+on:
+  workflow_dispatch:
+  push:
+    branches: [HyperDebloat]
+    paths: [hyperdebloat_stock.py, test_stock.py, HyperDebloat-Stock.md, .github/workflows/hyperdebloat-stock.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host tests
+        run: set -o pipefail; python3 -m unittest -v test_stock.py 2>&1 | tee test-results.txt
+      - name: Pack stock configuration tool
+        run: |
+          mkdir -p dist
+          zip -q dist/HyperDebloat-Stock-QA-A16-A17.zip hyperdebloat_stock.py test_stock.py HyperDebloat-Stock.md test-results.txt
+          unzip -t dist/HyperDebloat-Stock-QA-A16-A17.zip
+          (cd dist && sha256sum *.zip > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HyperDebloat-Stock-QA-A16-A17
+          path: dist/
+          retention-days: 7
